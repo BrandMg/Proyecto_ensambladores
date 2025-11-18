@@ -760,7 +760,7 @@ class ReporteFaseC:
     def __init__(self, master, resultados, tabla_simbolos):
         window = Toplevel(master)
         window.title("Fase 2 - Análisis Sintáctico y Semántico")
-        window.geometry("900x700")
+        window.geometry("1000x700")  # un poco más ancho para que se vea mejor
 
         self.font_text = Font(family="Consolas", size=10)
 
@@ -768,7 +768,8 @@ class ReporteFaseC:
         top_frame = Frame(window, padx=5, pady=5)
         top_frame.pack(fill='both', expand=True)
 
-        self.result_area = Text(top_frame, height=28, width=110, wrap='none', font=self.font_text)
+        # Aumenté el width a 150 para evitar saltos de línea
+        self.result_area = Text(top_frame, height=28, width=150, wrap='none', font=self.font_text)
         scrollbar_y = Scrollbar(top_frame, orient='vertical', command=self.result_area.yview)
         scrollbar_x = Scrollbar(top_frame, orient='horizontal', command=self.result_area.xview)
         self.result_area.configure(yscrollcommand=scrollbar_y.set, xscrollcommand=scrollbar_x.set)
@@ -776,17 +777,21 @@ class ReporteFaseC:
         scrollbar_x.pack(side='bottom', fill='x')
         self.result_area.pack(fill='both', expand=True)
 
-        # Escribir resultados
+        # Encabezados con más espacio para "Mensaje"
         self.result_area.insert(END, "---- RESULTADOS ANÁLISIS SINTÁCTICO Y SEMÁNTICO ----\n\n")
-        self.result_area.insert(END, f"{'Línea':<6} {'Resultado':<10} {'Mensaje'}\n")
-        self.result_area.insert(END, "-"*110 + "\n")
+        self.result_area.insert(END, f"{'Línea':<6} {'Resultado':<12} {'Mensaje':<80}\n")
+        self.result_area.insert(END, "-"*140 + "\n")
+
+        # Filas
         for (lineno, orig, ok, msg) in resultados:
             estado = "Correcta" if ok else "Incorrecta"
-            self.result_area.insert(END, f"{lineno:<6} {estado:<10} {msg}\n")
-            # mostrar también la línea original para referencia
+            self.result_area.insert(END, f"{lineno:<6} {estado:<12} {msg:<80}\n")
+
+            # Mostrar la línea original
             if orig.strip():
                 self.result_area.insert(END, f"      {orig.strip()}\n")
-        self.result_area.insert(END, "\n" + "="*110 + "\n\n")
+
+        self.result_area.insert(END, "\n" + "="*140 + "\n\n")
 
         # Panel inferior: tabla de símbolos
         bottom_frame = Frame(window, padx=5, pady=5)
@@ -795,16 +800,19 @@ class ReporteFaseC:
         lbl = Label(bottom_frame, text="TABLA DE SÍMBOLOS", font=Font(family="Helvetica", size=12, weight="bold"))
         lbl.pack()
 
-        sym_text = Text(bottom_frame, height=10, width=110, wrap='none', font=self.font_text)
+        sym_text = Text(bottom_frame, height=10, width=150, wrap='none', font=self.font_text)
         scroll_sym = Scrollbar(bottom_frame, orient='vertical', command=sym_text.yview)
         sym_text.configure(yscrollcommand=scroll_sym.set)
         scroll_sym.pack(side='right', fill='y')
         sym_text.pack(fill='both', expand=True)
 
         sym_text.insert(END, f"{'Nombre':<20} {'Tipo':<18} {'Segmento':<10} {'Tamaño':<8} {'Dirección'}\n")
-        sym_text.insert(END, "-"*110 + "\n")
+        sym_text.insert(END, "-"*140 + "\n")
+
         for sym in tabla_simbolos:
-            sym_text.insert(END, f"{sym['name']:<20} {sym['type']:<18} {sym['segment']:<10} {str(sym['size']):<8} {sym['addr']}\n")
+            sym_text.insert(END,
+                f"{sym['name']:<20} {sym['type']:<18} {sym['segment']:<10} {str(sym['size']):<8} {sym['addr']}\n"
+            )
 
 # ------------------------------------------------------------
 # INTERFAZ PRINCIPAL (se conserva tu AnalizadorGUI pero se integra fase2)
