@@ -3,9 +3,6 @@ import re
 from tkinter import Tk, filedialog, Text, Button, Label, Scrollbar, END, Frame, messagebox, Toplevel
 from tkinter.font import Font
 
-# ---------------------------
-# (AQUÍ VA TU FASE 1 TAL CUAL)
-# ---------------------------
 
 # DEFINICIONES DE TOKENS
 # ================================================================
@@ -143,18 +140,13 @@ def clasificar_elemento(token):
     # Si nada aplica, no identificado
     return "ELEMENTO NO IDENTIFICADO"
 
-# ------------------------------------------------------------
 # NUEVAS FUNCIONES PARA FASE 2
 # ------------------------------------------------------------
 
-def get_clean_lines(contenido_fuente):
-    """
-    Devuelve lista de tuplas: (numero_linea, linea_original, linea_sin_comentarios_y_strip)
-    Mantiene líneas vacías como '' para que los números se conserven.
-    """
-    lines = contenido_fuente.splitlines()
+def obtener_lineas_limpias(contenido_fuente):
+    lineas = contenido_fuente.splitlines()
     resultado = []
-    for i, linea in enumerate(lines, start=1):
+    for i, linea in enumerate(lineas, start=1):
         orig = linea.rstrip('\n')
         idx = orig.find(';')
         if idx != -1:
@@ -166,41 +158,39 @@ def get_clean_lines(contenido_fuente):
     return resultado
 
 # Utilidades para tamaño de operandos
-BYTE_REGS = {'AL','AH','BL','BH','CL','CH','DL','DH'}
-WORD_REGS = {'AX','BX','CX','DX','SP','BP','SI','DI'}
-SEGMENT_REGS = {'CS','DS','ES','SS'}
+
+REGISTROS_BYTE = {'AL','AH','BL','BH','CL','CH','DL','DH'}
+REGISTROS_PALABRA = {'AX','BX','CX','DX','SP','BP','SI','DI'}
+REGISTROS_SEGMENTO = {'CS','DS','ES','SS'}
 # tamaño en bytes
-def reg_size(reg):
+def tam_registro(reg):
     r = reg.upper()
-    if r in BYTE_REGS:
+    if r in REGISTROS_BYTE:
         return 1
-    if r in WORD_REGS:
+    if r in REGISTROS_PALABRA:
         return 2
-    if r in SEGMENT_REGS:
+    if r in REGISTROS_SEGMENTO:
         return 2
     return None
 
-def const_size(token):
-    """
-    Estima tamaño en bytes para constantes numéricas simples (decimal, hex con H).
-    Si es carácter entre comillas -> 1 byte.
-    """
+# Estima tamaño en bytes para constantes numéricas simples (decimal, hex con H...).
+def tam_constante(token):
     if token.startswith("'") and token.endswith("'"):
         contenido = token[1:-1]
-        return len(contenido)  # normalmente 1
+        return len(contenido)  
     token_u = token.upper()
-    # Hexadecimal con H
+
     if token_u.endswith('H'):
         try:
             val = int(token_u[:-1], 16)
             return 1 if val <= 0xFF else 2
         except:
             return None
-    # Binarias con B
+
     if token_u.endswith('B') and re.fullmatch(r'[01]+', token_u[:-1]):
         val = int(token_u[:-1], 2)
         return 1 if val <= 0xFF else 2
-    # Decimal
+
     if re.fullmatch(r'\d+', token_u):
         try:
             val = int(token_u)
@@ -213,18 +203,17 @@ def const_size(token):
 class AnalizadorSintactico:
     def __init__(self, contenido_fuente):
         self.contenido_fuente = contenido_fuente
-        self.lines = get_clean_lines(contenido_fuente)
-        self.current_segment = None
-        self.results = []  # tuples (lineno, linea_original, resultado_bool, mensaje)
-        self.symbol_table = []  # list of dicts: {name,type,segment,size,addr}
-        self.data_offset = 0
-        self.stack_defined = False
-        self.labels_defined = {}  # label -> address (instruction index)
-        self.instr_address = 0  # simple counter for code addresses
-        self.errors = []
-        self.defined_symbols = {}  # symbols from data/equ and labels
-        # config simple de operand counts por instrucción (estimativo)
-        self.opcount = {
+        self.lineas = obtener_lineas_limpias(contenido_fuente)
+        self.segmento_actual = None
+        self.resultados = []  
+        self.tabla_simbolos = []  
+        self.offset_datos = 0
+        self.pila_definida = False
+        self.etiquetas_definidas = {}  
+        self.direccion_instr = 0  
+        self.errores = []
+        self.simbolos_definidos = {}  
+        self.cuenta_operandos = {
             'PUSH': (1,1), 'POP': (1,1), 'INC': (1,1), 'DEC': (1,1), 'CLC': (0,0),
             'CLD': (0,0), 'CLI': (0,0), 'AAA': (0,0), 'RET': (0,0),
             'MOV': (2,2), 'ADD': (2,2), 'SUB': (2,2), 'XOR': (2,2), 'AND': (2,2),
@@ -232,83 +221,72 @@ class AnalizadorSintactico:
             'JMP': (1,1),'JE':(1,1),'JNE':(1,1),'JAE':(1,1),'JL':(1,1),'JCXZ':(1,1),'CALL':(1,1)
         }
 
-    def add_symbol(self, name, tipo, segmento, size, addr):
-        self.symbol_table.append({
-            'name': name,
+    def agregar_simbolo(self, nombre, tipo, segmento, tamano, direccion):
+        self.tabla_simbolos.append({
+            'name': nombre,
             'type': tipo,
             'segment': segmento,
-            'size': size,
-            'addr': f"{addr:04X}"
+            'size': tamano,
+            'addr': f"{direccion:04X}"
         })
-        self.defined_symbols[name.upper()] = {
+        self.simbolos_definidos[nombre.upper()] = {
             'type': tipo,
             'segment': segmento,
-            'size': size,
-            'addr': addr
+            'size': tamano,
+            'addr': direccion
         }
 
-    def analyze(self):
-        """
-        Hace un barrido por líneas y valida .stack, .data y .code.
-        Registra resultados por línea.
-        """
-        i = 0
-        total = len(self.lines)
-        while i < total:
-            lineno, orig, clean = self.lines[i]
+# Hace un barrido por líneas y valida .stack, .data y .code.
+    def analizar(self):
+        idx = 0
+        total = len(self.lineas)
+        while idx < total:
+            lineno, orig, clean = self.lineas[idx]
             if not clean:
-                self.results.append((lineno, orig, True, "Línea vacía"))
-                i += 1
+                self.resultados.append((lineno, orig, True, "Línea vacía"))
+                idx += 1
                 continue
 
             tok_upper = clean.strip().upper()
-            # detectar inicio de segmentos (flexible)
+
             if re.match(r'(?i)\.STACK\b', tok_upper):
-                i = self._procesar_stack(i)
+                idx = self._procesar_stack(idx)
                 continue
             elif re.match(r'(?i)\.DATA\b', tok_upper):
-                i = self._procesar_data(i)
+                idx = self._procesar_data(idx)
                 continue
             elif re.match(r'(?i)\.CODE\b', tok_upper):
-                i = self._procesar_code(i)
+                idx = self._procesar_code(idx)
                 continue
             else:
-                # fuera de segmentos: aceptar directivas globales o marcar advertencia
-                self.results.append((lineno, orig, False, "Fuera de segmento o directiva desconocida"))
-                i += 1
-        return self.results, self.symbol_table
+                self.resultados.append((lineno, orig, False, "Fuera de segmento o directiva desconocida"))
+                idx += 1
+        return self.resultados, self.tabla_simbolos
+
 
     def _procesar_stack(self, index):
-        # index apunta a la línea que contiene .stack ...
-        lineno, orig, clean = self.lines[index]
-        # marcar inicio
-        self.results.append((lineno, orig, True, "Inicio de segmento STACK"))
+        lineno, orig, clean = self.lineas[index]
+        self.resultados.append((lineno, orig, True, "Inicio de segmento STACK"))
         index += 1
-        found_dw = False
-        while index < len(self.lines):
-            ln, o, cl = self.lines[index]
+        encontrado_dw = False
+        while index < len(self.lineas):
+            ln, o, cl = self.lineas[index]
             if not cl:
-                self.results.append((ln, o, True, "Línea vacía dentro de STACK"))
+                self.resultados.append((ln, o, True, "Línea vacía dentro de STACK"))
                 index += 1
                 continue
             if re.match(r'(?i)ends\b', cl):
-                # cerrar
-                if not found_dw:
-                    self.results.append((ln, o, False, "STACK no contiene declaración dw válida"))
+                if not encontrado_dw:
+                    self.resultados.append((ln, o, False, "STACK no contiene declaración dw válida"))
                 else:
-                    self.results.append((ln, o, True, "Fin de segmento STACK"))
+                    self.resultados.append((ln, o, True, "Fin de segmento STACK"))
                 return index + 1
-            # validar dw ... dup(...)
             m = re.match(r'(?i)\s*dw\s+([0-9A-Fa-fhHbB]+)\s+dup\s*\(\s*([0-9A-Fa-fhHbB\'"]+)\s*\)\s*$', cl)
             if m:
-                found_dw = True
-                # no calcular tamaño de pila complejo: registrar símbolo especial STACK_SIZE
+                encontrado_dw = True
                 num = m.group(1)
                 dupval = m.group(2)
-                # calcular aproximado en bytes
-                num_bytes = const_size(str(num)) or 2
-                # si dupval es constante numérica -> multiply
-                # intentamos convertir el primer a decimal si es decimal/hex
+                num_bytes = tam_constante(str(num)) or 2
                 try:
                     if str(num).upper().endswith('H'):
                         n = int(str(num)[:-1], 16)
@@ -318,10 +296,8 @@ class AnalizadorSintactico:
                     n = None
                 try:
                     if isinstance(dupval, str) and dupval.startswith("'") and dupval.endswith("'"):
-                        dupcount = 1
                         size_of_dup = len(dupval[1:-1])
                     else:
-                        # dupval could be number
                         if str(dupval).upper().endswith('H'):
                             size_of_dup = 1 if int(str(dupval)[:-1], 16) <= 0xFF else 2
                         elif str(dupval).upper().endswith('B') and re.fullmatch(r'[01]+', str(dupval)[:-1]):
@@ -330,275 +306,249 @@ class AnalizadorSintactico:
                             size_of_dup = 1 if int(dupval) <= 0xFF else 2
                 except:
                     size_of_dup = 1
-                # registrar en tabla de símbolos como STACK
-                self.add_symbol('STACK', 'stack', 'STACK', size_of_dup * (n if n else 1), 0)
-                self.results.append((ln, o, True, "Declaración dw ... dup(...) válida en STACK"))
+                self.agregar_simbolo('STACK', 'stack', 'STACK', size_of_dup * (n if n else 1), 0)
+                self.resultados.append((ln, o, True, "Declaración dw ... dup(...) válida en STACK"))
             else:
-                self.results.append((ln, o, False, "Sintaxis inválida en STACK; se esperaba 'dw N dup(M)'"))
+                self.resultados.append((ln, o, False, "Sintaxis inválida en STACK; se esperaba 'dw N dup(M)'"))
             index += 1
-        # si terminamos sin ends
-        self.results.append((lineno, orig, False, "Falta 'ends' para cerrar .stack"))
+        self.resultados.append((lineno, orig, False, "Falta 'ends' para cerrar .stack"))
         return index
 
     def _procesar_data(self, index):
-        # index en .data
-        lineno, orig, clean = self.lines[index]
-        self.results.append((lineno, orig, True, "Inicio de segmento DATA"))
+        lineno, orig, clean = self.lineas[index]
+        self.resultados.append((lineno, orig, True, "Inicio de segmento DATA"))
         index += 1
-        while index < len(self.lines):
-            ln, o, cl = self.lines[index]
+        while index < len(self.lineas):
+            ln, o, cl = self.lineas[index]
             if not cl:
-                self.results.append((ln, o, True, "Línea vacía dentro de DATA"))
+                self.resultados.append((ln, o, True, "Línea vacía dentro de DATA"))
                 index += 1
                 continue
             if re.match(r'(?i)ends\b', cl):
-                self.results.append((ln, o, True, "Fin de segmento DATA"))
+                self.resultados.append((ln, o, True, "Fin de segmento DATA"))
                 return index + 1
 
-            # parse general: symbol directive operands
-            # ejemplo: id db 'A'   id db 10   id db 5 dup('A')   id dw 100
             m_equ = re.match(r'^\s*([A-Za-z_@.$?][A-Za-z0-9_@.$?]*)\s+equ\s+(.+)$', cl, flags=re.IGNORECASE)
             m_db_dw = re.match(r'^\s*([A-Za-z_@.$?][A-Za-z0-9_@.$?]*)\s+(db|dw)\s+(.+)$', cl, flags=re.IGNORECASE)
             if m_equ:
-                name = m_equ.group(1)
+                nombre = m_equ.group(1)
                 val = m_equ.group(2).strip()
-                size = const_size(val) or 2
-                addr = self.data_offset
-                self.add_symbol(name, 'equ', 'DATA', size, addr)
-                # equ no incrementa offset (es alias de constante)
-                self.results.append((ln, o, True, "EQU válida"))
+                tam = tam_constante(val) or 2
+                addr = self.offset_datos
+                self.agregar_simbolo(nombre, 'equ', 'DATA', tam, addr)
+                self.resultados.append((ln, o, True, "EQU válida"))
             elif m_db_dw:
-                name = m_db_dw.group(1)
-                directive = m_db_dw.group(2).lower()
-                operand = m_db_dw.group(3).strip()
-                # detectar dup
-                m_dup = re.match(r'^\s*([0-9]+)\s+dup\s*\(\s*(.+)\s*\)\s*$', operand, flags=re.IGNORECASE)
+                nombre = m_db_dw.group(1)
+                directiva = m_db_dw.group(2).lower()
+                operando = m_db_dw.group(3).strip()
+                m_dup = re.match(r'^\s*([0-9]+)\s+dup\s*\(\s*(.+)\s*\)\s*$', operando, flags=re.IGNORECASE)
                 if m_dup:
-                    count = int(m_dup.group(1))
-                    inner = m_dup.group(2).strip()
-                    if directive == 'db':
-                        # inner puede ser 'A' o número
-                        if inner.startswith("'") and inner.endswith("'"):
-                            size_unit = len(inner[1:-1])
-                            total_size = size_unit * count
-                            self.add_symbol(name, 'db_dup_char', 'DATA', total_size, self.data_offset)
-                            self.results.append((ln, o, True, f"Declaración db ... dup(...) válida ({count} x char)"))
-                            self.data_offset += total_size
+                    cantidad = int(m_dup.group(1))
+                    interno = m_dup.group(2).strip()
+                    if directiva == 'db':
+                        if interno.startswith("'") and interno.endswith("'"):
+                            tam_unidad = len(interno[1:-1])
+                            tam_total = tam_unidad * cantidad
+                            self.agregar_simbolo(nombre, 'db_dup_char', 'DATA', tam_total, self.offset_datos)
+                            self.resultados.append((ln, o, True, f"Declaración db ... dup(...) válida ({cantidad} x char)"))
+                            self.offset_datos += tam_total
                         else:
-                            # constante numérica
-                            unit_size = const_size(inner)
-                            if unit_size is None:
-                                self.results.append((ln, o, False, "Constante dentro de dup() inválida"))
-                            elif unit_size > 1:
-                                self.results.append((ln, o, False, "Constante dentro de db dup(...) excede tamaño byte"))
+                            unidad = tam_constante(interno)
+                            if unidad is None:
+                                self.resultados.append((ln, o, False, "Constante dentro de dup() inválida"))
+                            elif unidad > 1:
+                                self.resultados.append((ln, o, False, "Constante dentro de db dup(...) excede tamaño byte"))
                             else:
-                                total_size = unit_size * count
-                                self.add_symbol(name, 'db_dup_num', 'DATA', total_size, self.data_offset)
-                                self.results.append((ln, o, True, f"Declaración db ... dup(...) válida ({count} x byte)"))
-                                self.data_offset += total_size
-                    elif directive == 'dw':
-                        # expect word-sized inner
-                        unit_size = None
-                        if inner.startswith("'") and inner.endswith("'"):
-                            # char inside dw dup -> each entry will be stored as word? consider invalid
-                            self.results.append((ln, o, False, "dw dup(...) con carácter no es válido"))
+                                tam_total = unidad * cantidad
+                                self.agregar_simbolo(nombre, 'db_dup_num', 'DATA', tam_total, self.offset_datos)
+                                self.resultados.append((ln, o, True, f"Declaración db ... dup(...) válida ({cantidad} x byte)"))
+                                self.offset_datos += tam_total
+                    elif directiva == 'dw':
+                        unidad_tam = None
+                        if interno.startswith("'") and interno.endswith("'"):
+                            self.resultados.append((ln, o, False, "dw dup(...) con carácter no es válido"))
                         else:
-                            unit_size = const_size(inner)
-                            if unit_size is None:
-                                self.results.append((ln, o, False, "Constante dentro de dup() inválida"))
-                            elif unit_size < 2:
-                                # allow promotion to word but warn
-                                total_size = 2 * count
-                                self.add_symbol(name, 'dw_dup_num', 'DATA', total_size, self.data_offset)
-                                self.results.append((ln, o, True, f"Declaración dw ... dup(...) válida (promoción a word)"))
-                                self.data_offset += total_size
+                            unidad_tam = tam_constante(interno)
+                            if unidad_tam is None:
+                                self.resultados.append((ln, o, False, "Constante dentro de dup() inválida"))
+                            elif unidad_tam < 2:
+                                tam_total = 2 * cantidad
+                                self.agregar_simbolo(nombre, 'dw_dup_num', 'DATA', tam_total, self.offset_datos)
+                                self.resultados.append((ln, o, True, f"Declaración dw ... dup(...) válida (promoción a word)"))
+                                self.offset_datos += tam_total
                             else:
-                                total_size = unit_size * count
-                                self.add_symbol(name, 'dw_dup_num', 'DATA', total_size, self.data_offset)
-                                self.results.append((ln, o, True, f"Declaración dw ... dup(...) válida ({count} x word)"))
-                                self.data_offset += total_size
+                                tam_total = unidad_tam * cantidad
+                                self.agregar_simbolo(nombre, 'dw_dup_num', 'DATA', tam_total, self.offset_datos)
+                                self.resultados.append((ln, o, True, f"Declaración dw ... dup(...) válida ({cantidad} x word)"))
+                                self.offset_datos += tam_total
                 else:
-                    # no dup: simple db/dw
-                    if directive == 'db':
-                        # operand puede ser 'A' o número
-                        if operand.startswith("'") and operand.endswith("'"):
-                            size_unit = len(operand[1:-1])
-                            self.add_symbol(name, 'db_char', 'DATA', size_unit, self.data_offset)
-                            self.results.append((ln, o, True, "Declaración db con carácter válida"))
-                            self.data_offset += size_unit
+                    if directiva == 'db':
+                        if operando.startswith("'") and operando.endswith("'"):
+                            tam_unidad = len(operando[1:-1])
+                            self.agregar_simbolo(nombre, 'db_char', 'DATA', tam_unidad, self.offset_datos)
+                            self.resultados.append((ln, o, True, "Declaración db con carácter válida"))
+                            self.offset_datos += tam_unidad
                         else:
-                            s = const_size(operand)
+                            s = tam_constante(operando)
                             if s is None:
-                                self.results.append((ln, o, False, "Constante para db inválida"))
+                                self.resultados.append((ln, o, False, "Constante para db inválida"))
                             elif s > 1:
-                                self.results.append((ln, o, False, "Valor para db excede 1 byte"))
+                                self.resultados.append((ln, o, False, "Valor para db excede 1 byte"))
                             else:
-                                self.add_symbol(name, 'db_num', 'DATA', 1, self.data_offset)
-                                self.results.append((ln, o, True, "Declaración db con número válida"))
-                                self.data_offset += 1
-                    elif directive == 'dw':
-                        if operand.startswith("'") and operand.endswith("'"):
-                            self.results.append((ln, o, False, "dw con carácter no es habitual; use db"))
+                                self.agregar_simbolo(nombre, 'db_num', 'DATA', 1, self.offset_datos)
+                                self.resultados.append((ln, o, True, "Declaración db con número válida"))
+                                self.offset_datos += 1
+                    elif directiva == 'dw':
+                        if operando.startswith("'") and operando.endswith("'"):
+                            self.resultados.append((ln, o, False, "dw con carácter no es habitual; use db"))
                         else:
-                            s = const_size(operand)
+                            s = tam_constante(operando)
                             if s is None:
-                                self.results.append((ln, o, False, "Constante para dw inválida"))
+                                self.resultados.append((ln, o, False, "Constante para dw inválida"))
                             else:
-                                # aseguramos al menos 2 bytes
                                 size_used = 2 if s <= 2 else s
-                                self.add_symbol(name, 'dw_num', 'DATA', size_used, self.data_offset)
-                                self.results.append((ln, o, True, "Declaración dw válida"))
-                                self.data_offset += size_used
+                                self.agregar_simbolo(nombre, 'dw_num', 'DATA', size_used, self.offset_datos)
+                                self.resultados.append((ln, o, True, "Declaración dw válida"))
+                                self.offset_datos += size_used
             else:
-                self.results.append((ln, o, False, "Sintaxis en DATA no reconocida"))
+                self.resultados.append((ln, o, False, "Sintaxis en DATA no reconocida"))
             index += 1
-        # si no encontramos ends
-        self.results.append((lineno, orig, False, "Falta 'ends' para cerrar .data"))
+        self.resultados.append((lineno, orig, False, "Falta 'ends' para cerrar .data"))
         return index
 
     def _procesar_code(self, index):
-        # index apunta a la linea con .code
-        lineno, orig, clean = self.lines[index]
-        self.results.append((lineno, orig, True, "Inicio de segmento CODE"))
+        lineno, orig, clean = self.lineas[index]
+        self.resultados.append((lineno, orig, True, "Inicio de segmento CODE"))
         index += 1
-        while index < len(self.lines):
-            ln, o, cl = self.lines[index]
+        while index < len(self.lineas):
+            ln, o, cl = self.lineas[index]
             if not cl:
-                self.results.append((ln, o, True, "Línea vacía dentro de CODE"))
+                self.resultados.append((ln, o, True, "Línea vacía dentro de CODE"))
                 index += 1
                 continue
             if re.match(r'(?i)ends\b', cl):
-                self.results.append((ln, o, True, "Fin de segmento CODE"))
+                self.resultados.append((ln, o, True, "Fin de segmento CODE"))
                 return index + 1
 
-            # detectar etiqueta: "label:" al inicio
             m_label = re.match(r'^\s*([A-Za-z_@.$?][A-Za-z0-9_@.$?]*):\s*$', cl)
             if m_label:
-                label = m_label.group(1)
-                if label.upper() in self.labels_defined:
-                    self.results.append((ln, o, False, f"Etiqueta '{label}' ya definida"))
+                etiqueta = m_label.group(1)
+                if etiqueta.upper() in self.etiquetas_definidas:
+                    self.resultados.append((ln, o, False, f"Etiqueta '{etiqueta}' ya definida"))
                 else:
-                    self.labels_defined[label.upper()] = self.instr_address
-                    self.add_symbol(label, 'label', 'CODE', 0, self.instr_address)
-                    self.results.append((ln, o, True, f"Etiqueta '{label}' definida"))
+                    self.etiquetas_definidas[etiqueta.upper()] = self.direccion_instr
+                    self.agregar_simbolo(etiqueta, 'label', 'CODE', 0, self.direccion_instr)
+                    self.resultados.append((ln, o, True, f"Etiqueta '{etiqueta}' definida"))
                 index += 1
                 continue
 
-            # parse instruccion y operandos
+            # Parse instruccion y operandos
             parts = re.split(r'\s+', cl, maxsplit=1)
             mnemonic = parts[0].upper()
-            operands_part = parts[1] if len(parts) > 1 else ""
-            # quitar comentarios internos y múltiples espacios
-            operands_part = operands_part.strip()
-            # separar por comas respetando paréntesis y corchetes simples
-            # simplificación: separar por coma
-            operand_tokens = [p.strip() for p in re.split(r'\s*,\s*', operands_part) if p.strip()]
+            parte_operandos = parts[1] if len(parts) > 1 else ""
+            parte_operandos = parte_operandos.strip()
+            operandos = [p.strip() for p in re.split(r'\s*,\s*', parte_operandos) if p.strip()]
 
-            # validar mnemonico
+            # Validar mnemonico
             base_mn = re.match(r'[A-Za-z]+', mnemonic)
             base = base_mn.group().upper() if base_mn else mnemonic
             if base not in INSTRUCCIONES_ASIGNADAS:
-                self.results.append((ln, o, False, f"Instrucción desconocida: {base}"))
-                self.instr_address += 1
+                self.resultados.append((ln, o, False, f"Instrucción desconocida: {base}"))
+                self.direccion_instr += 1
                 index += 1
                 continue
 
             # validar numero de operandos
-            allowed = self.opcount.get(base, (0,2))  # por defecto 0..2
-            if not (allowed[0] <= len(operand_tokens) <= allowed[1]):
-                self.results.append((ln, o, False, f"Número de operandos inválido para {base}: {len(operand_tokens)} esperado {allowed}"))
-                self.instr_address += 1
+            permitido = self.cuenta_operandos.get(base, (0,2))  # por defecto 0..2
+            if not (permitido[0] <= len(operandos) <= permitido[1]):
+                self.resultados.append((ln, o, False, f"Número de operandos inválido para {base}: {len(operandos)} esperado {permitido}"))
+                self.direccion_instr += 1
                 index += 1
                 continue
 
             # validar operandos - tipos y tamaños
-            operand_sizes = []
-            operand_types = []
-            operand_errors = []
-            for op in operand_tokens:
+            tamanos_operandos = []
+            tipos_operandos = []
+            errores_operandos = []
+            for op in operandos:
                 op_up = op.upper()
                 # manejar PTRs
                 if re.search(r'\bBYTE PTR\b', op_up) or re.search(r'\bWORD PTR\b', op_up):
                     if re.search(r'\bBYTE PTR\b', op_up):
-                        operand_sizes.append(1)
-                        operand_types.append('mem_byte')
+                        tamanos_operandos.append(1)
+                        tipos_operandos.append('mem_byte')
                     else:
-                        operand_sizes.append(2)
-                        operand_types.append('mem_word')
+                        tamanos_operandos.append(2)
+                        tipos_operandos.append('mem_word')
                     continue
                 # memoria [ ... ]
                 if re.match(r'^\[.*\]$', op):
-                    operand_types.append('memory')
-                    # intentar inferir tamaño por contenido
+                    tipos_operandos.append('memory')
                     inner = op[1:-1].strip()
-                    if inner.upper() in self.defined_symbols:
-                        sym = self.defined_symbols[inner.upper()]
-                        operand_sizes.append(sym['size'])
+                    if inner.upper() in self.simbolos_definidos:
+                        sym = self.simbolos_definidos[inner.upper()]
+                        tamanos_operandos.append(sym['size'])
                     else:
-                        operand_sizes.append(None)
+                        tamanos_operandos.append(None)
                     continue
                 # registro?
                 if op_up in REGISTROS_8086:
-                    operand_types.append('reg')
-                    operand_sizes.append(reg_size(op_up))
+                    tipos_operandos.append('reg')
+                    tamanos_operandos.append(tam_registro(op_up))
                     continue
                 # constante?
                 if clasificar_elemento(op) in ("CONSTANTE DECIMAL","CONSTANTE HEXADECIMAL","CONSTANTE BINARIA","CONSTANTE DE CARACTER"):
-                    operand_types.append('const')
-                    operand_sizes.append(const_size(op))
+                    tipos_operandos.append('const')
+                    tamanos_operandos.append(tam_constante(op))
                     continue
                 # símbolo (posible variable o etiqueta)
                 if clasificar_elemento(op) == "SIMBOLO":
-                    operand_types.append('symbol')
+                    tipos_operandos.append('symbol')
                     symu = op_up
-                    if symu in self.defined_symbols:
-                        operand_sizes.append(self.defined_symbols[symu]['size'])
+                    if symu in self.simbolos_definidos:
+                        tamanos_operandos.append(self.simbolos_definidos[symu]['size'])
                     else:
-                        operand_sizes.append(None)
+                        tamanos_operandos.append(None)
                     continue
                 # fallback
-                operand_types.append('unknown')
-                operand_sizes.append(None)
+                tipos_operandos.append('unknown')
+                tamanos_operandos.append(None)
 
             # chequeos semánticos particulares
             sem_err = False
             # para instrucciones de transferencia que usan etiquetas (JMP, JE, JNE, CALL)
             if base.startswith('J') or base in ('JMP','CALL'):
-                # operand expected as label
-                if len(operand_tokens) >= 1:
-                    targ = operand_tokens[0]
-                    if clasificar_elemento(targ) == "SIMBOLO":
-                        if targ.upper() not in self.labels_defined:
-                            self.results.append((ln, o, False, f"Referencia a etiqueta no definida: {targ}"))
+                if len(operandos) >= 1:
+                    destino = operandos[0]
+                    if clasificar_elemento(destino) == "SIMBOLO":
+                        if destino.upper() not in self.etiquetas_definidas:
+                            self.resultados.append((ln, o, False, f"Referencia a etiqueta no definida: {destino}"))
                             sem_err = True
-                # continue with address increment
             # para MOV validar tamaños iguales (excepto when PTR con size)
-            if not sem_err and base == 'MOV' and len(operand_tokens) == 2:
-                s1 = operand_sizes[0]
-                s2 = operand_sizes[1]
-                # si alguno es None, no podemos comprobar tamaño
+            if not sem_err and base == 'MOV' and len(operandos) == 2:
+                s1 = tamanos_operandos[0]
+                s2 = tamanos_operandos[1]
                 if s1 is None or s2 is None:
-                    # permitir pero advertir
-                    self.results.append((ln, o, True, "MOV: no fue posible verificar tamaños (símbolo no definido todavía)"))
-                    self.instr_address += 1
+                    self.resultados.append((ln, o, True, "MOV: no fue posible verificar tamaños (símbolo no definido todavía)"))
+                    self.direccion_instr += 1
                     index += 1
                     continue
                 if s1 != s2:
-                    self.results.append((ln, o, False, f"MOV con operandos de distinto tamaño ({s1} vs {s2})"))
+                    self.resultados.append((ln, o, False, f"MOV con operandos de distinto tamaño ({s1} vs {s2})"))
                     sem_err = True
 
             if sem_err:
-                self.instr_address += 1
+                self.direccion_instr += 1
                 index += 1
                 continue
 
             # si llegamos aquí, instrucción válida (al menos en comprobaciones implementadas)
-            self.results.append((ln, o, True, f"Instrucción '{base}' válida"))
-            self.instr_address += 1
+            self.resultados.append((ln, o, True, f"Instrucción '{base}' válida"))
+            self.direccion_instr += 1
             index += 1
 
         # si no se cerró con ends
-        self.results.append((lineno, orig, False, "Falta 'ends' para cerrar .code"))
+        self.resultados.append((lineno, orig, False, "Falta 'ends' para cerrar .code"))
         return index
 
 
@@ -754,6 +704,7 @@ class ReporteFaseB:
 
 
 
+
 # NUEVO REPORTE: Fase C - SINTAXIS Y SEMÁNTICA
 # ------------------------------------------------------------
 class ReporteFaseC:
@@ -822,10 +773,13 @@ class AnalizadorGUI:
     def __init__(self, master):
         self.master = master
         master.title("Analizador Léxico y Sintáctico")
-        master.geometry("650x250")
+        master.geometry("650x300")
         master.configure(bg="#e1e6db")
 
         self.filepath = ""
+        self.last_contenido = None
+        self.last_tokens = None
+        self.last_filepath = None
 
         self.font_header = Font(family="Helvetica", size=16, weight="bold")
         self.font_button = Font(family="Helvetica", size=11, weight="bold")
@@ -842,8 +796,15 @@ class AnalizadorGUI:
         self.browse_button = Button(control_frame, text="Seleccionar Archivo", command=self.browse_file, font=self.font_button, bg="#0d0d0e", fg="white")
         self.browse_button.pack(side="left", padx=10)
 
-        self.analyze_button = Button(master, text="INICIAR ANÁLISIS", command=self.analyze_file, state='disabled', font=self.font_button, bg="#0d0d0e", fg="white")
-        self.analyze_button.pack(pady=15)
+        # Botones separados para AB y C
+        button_frame = Frame(master, bg="#e1e6db")
+        button_frame.pack(pady=15)
+
+        self.ab_button = Button(button_frame, text="ANÁLISIS FASE A/B", command=self.analyze_ab, state='disabled', font=self.font_button, bg="#0d0d0e", fg="white")
+        self.c_button = Button(button_frame, text="ANÁLISIS FASE C", command=self.analyze_c, state='disabled', font=self.font_button, bg="#0d0d0e", fg="white")
+
+        self.ab_button.pack(side="left", padx=10)
+        self.c_button.pack(side="left", padx=10)
 
     def browse_file(self):
         self.filepath = filedialog.askopenfilename(
@@ -852,12 +813,19 @@ class AnalizadorGUI:
         )
         if self.filepath:
             self.label_path.config(text=f"Ruta: {os.path.basename(self.filepath)}")
-            self.analyze_button.config(state='normal')
+            self.ab_button.config(state='normal')
+            self.c_button.config(state='normal')
+            # reset cache si cambió archivo
+            if self.last_filepath != self.filepath:
+                self.last_contenido = None
+                self.last_tokens = None
+                self.last_filepath = self.filepath
         else:
             self.label_path.config(text="Ningún archivo seleccionado")
-            self.analyze_button.config(state='disabled')
+            self.ab_button.config(state='disabled')
+            self.c_button.config(state='disabled')
 
-    def analyze_file(self):
+    def analyze_ab(self):
         if not self.filepath:
             messagebox.showerror("Error", "Debe seleccionar un archivo primero.")
             return
@@ -870,17 +838,41 @@ class AnalizadorGUI:
             with open(self.filepath, 'r', encoding='utf-8') as f:
                 contenido_fuente = f.read()
 
-            # Fase A y B (ya implementadas)
             lista_de_tokens = limpiar_y_separar_codigo(contenido_fuente)
-
-            # Reportes fase A y B muestran ventanas ya
+            # Mostrar reportes A y B
             ReporteFaseA(self.master, contenido_fuente, lista_de_tokens)
             ReporteFaseB(self.master, lista_de_tokens)
 
-            # Fase 2 - Sintáctico y Semántico
-            analizador = AnalizadorSintactico(contenido_fuente)
-            resultados, tabla_simbolos = analizador.analyze()
+            # guardar en cache para posible uso posterior
+            self.last_contenido = contenido_fuente
+            self.last_tokens = lista_de_tokens
+            self.last_filepath = self.filepath
 
+        except Exception as e:
+            messagebox.showerror("Error", f"Ocurrió un error al procesar el archivo:\n{e}")
+
+    def analyze_c(self):
+        if not self.filepath:
+            messagebox.showerror("Error", "Debe seleccionar un archivo primero.")
+            return
+
+        if not self.filepath.lower().endswith('.asm'):
+            messagebox.showerror("Error", "El archivo debe tener la extensión '.asm'.")
+            return
+
+        try:
+            # usar cache si corresponde, sino leer de archivo
+            if self.last_contenido and self.last_filepath == self.filepath:
+                contenido_fuente = self.last_contenido
+            else:
+                with open(self.filepath, 'r', encoding='utf-8') as f:
+                    contenido_fuente = f.read()
+                # actualizar cache pero no obligatorio
+                self.last_contenido = contenido_fuente
+                self.last_filepath = self.filepath
+
+            analizador = AnalizadorSintactico(contenido_fuente)
+            resultados, tabla_simbolos = analizador.analizar()
             ReporteFaseC(self.master, resultados, tabla_simbolos)
 
         except Exception as e:
